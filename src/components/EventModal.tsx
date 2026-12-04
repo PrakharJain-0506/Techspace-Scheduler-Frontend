@@ -27,8 +27,10 @@ import {
   CreateGhostRangePayload,
   CreateMeetingPayload,
 } from '../services/calendarService';
+import type { Team } from '../services/teamService';
 import { findGhostRangeOverlaps, isDateInRange } from '../utils/conflictUtils';
 import {
+  canEditMeeting,
   canPublishAnnouncement,
   getAuthorizedClubs,
   isTeamLead,
@@ -56,6 +58,10 @@ interface EventModalProps {
   palette: ThemePalette;
   currentUser: CurrentUser;
   clubs: ClubInfo[];
+  backendTeams?: Team[];
+  teamsLoading?: boolean;
+  teamsError?: string | null;
+  onRetryTeams?: () => void;
   existingEvents: CalendarEvent[];
   ghostRanges: GhostRange[];
   defaultDateKey: string;
@@ -87,6 +93,10 @@ export const EventModal: React.FC<EventModalProps> = ({
   palette,
   currentUser,
   clubs,
+  backendTeams = [],
+  teamsLoading = false,
+  teamsError = null,
+  onRetryTeams,
   existingEvents,
   ghostRanges,
   defaultDateKey,
@@ -138,15 +148,30 @@ export const EventModal: React.FC<EventModalProps> = ({
     authorizedAnnouncementClubs[0] ??
     clubs[0];
 
+  const isOBOrFaculty = currentUser.role === 'ob' || currentUser.role === 'faculty';
+  const eligibleBackendTeams = isOBOrFaculty
+    ? backendTeams
+    : backendTeams.filter((t) =>
+        currentUser.authorizedTeamIds?.includes(t.id)
+      );
+  const eligibleCoreTeams = eligibleBackendTeams.filter((t) => t.type === 'core');
+  const eligibleSubClubs = eligibleBackendTeams.filter((t) => t.type === 'subclub');
+
   const initialMeetingType: MeetingType =
     editingEvent?.meetingType ??
     (convertingGhostRange
       ? convertingGhostRange.clubId === 'core-team'
         ? 'Core Team'
         : 'Sub-Club'
-      : authorizedCoreClubs.length > 0 && !isTeamLead(currentUser)
-        ? 'Core Team'
-        : 'Sub-Club');
+      : isOBOrFaculty
+        ? eligibleCoreTeams.length > 0
+          ? 'Core Team'
+          : eligibleSubClubs.length > 0
+            ? 'Sub-Club'
+            : 'OB'
+        : eligibleCoreTeams.length > 0
+          ? 'Core Team'
+          : 'Sub-Club');
 
   const initialClubsForType =
     initialMeetingType === 'Sub-Club' ? authorizedSubClubs : authorizedCoreClubs;
@@ -154,6 +179,17 @@ export const EventModal: React.FC<EventModalProps> = ({
     clubs.find((c) => c.id === (editingEvent?.clubId ?? convertingGhostRange?.clubId)) ??
     initialClubsForType[0] ??
     defaultMeetingClub;
+
+  const initialTeamId =
+    editingEvent
+      ? editingEvent.meetingType === 'OB'
+        ? ''
+        : (editingEvent.teamId ?? '')
+      : initialMeetingType === 'OB'
+        ? ''
+        : initialMeetingType === 'Core Team'
+          ? (eligibleCoreTeams[0]?.id ?? '')
+          : (eligibleSubClubs[0]?.id ?? '');
 
   const [activeTab, setActiveTab] = useState<AdminActionTab>(
     allowAnnouncement && initialTab === 'announcement' ? 'announcement' : 'meeting'
@@ -167,6 +203,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     editingEvent?.title ?? convertingGhostRange?.title ?? ''
   );
   const [meetingType, setMeetingType] = useState<MeetingType>(initialMeetingType);
+  const [selectedTeamId, setSelectedTeamId] = useState<string>(initialTeamId);
   const [clubId, setClubId] = useState<ClubId>(initialMeetingClub.id);
   const [date, setDate] = useState(
     editingEvent?.date ??
@@ -238,8 +275,28 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [announcementTitle, setAnnouncementTitle] = useState('');
   const [announcementContent, setAnnouncementContent] = useState('');
 
-  const scopedMeetingClubs =
-    meetingType === 'Sub-Club' ? authorizedSubClubs : authorizedCoreClubs;
+  const scopedBackendTeams =
+    meetingType === 'OB'
+      ? []
+      : meetingType === 'Sub-Club'
+        ? eligibleSubClubs
+        : eligibleCoreTeams;
+
+  useEffect(() => {
+    if (editingEvent) return;
+    if (meetingType === 'OB') {
+      if (selectedTeamId !== '') setSelectedTeamId('');
+      return;
+    }
+    if (
+      scopedBackendTeams.length > 0 &&
+      !scopedBackendTeams.some((t) => t.id === selectedTeamId)
+    ) {
+      setSelectedTeamId(scopedBackendTeams[0].id);
+    } else if (scopedBackendTeams.length === 0 && selectedTeamId !== '') {
+      setSelectedTeamId('');
+    }
+  }, [backendTeams, meetingType, editingEvent, scopedBackendTeams, selectedTeamId]);
 
   // Validation, conflict & submission state
   const [formError, setFormError] = useState<string | null>(null);
@@ -294,6 +351,15 @@ export const EventModal: React.FC<EventModalProps> = ({
 
   const handleMeetingTypeChange = (nextType: MeetingType) => {
     setMeetingType(nextType);
+    setFormError(null);
+    if (nextType === 'OB') {
+      setSelectedTeamId('');
+      setClubId('core-team');
+      return;
+    }
+    const nextTeams =
+      nextType === 'Sub-Club' ? eligibleSubClubs : eligibleCoreTeams;
+    setSelectedTeamId(nextTeams[0]?.id ?? '');
     const nextScoped =
       nextType === 'Sub-Club' ? authorizedSubClubs : authorizedCoreClubs;
     if (nextScoped.length > 0 && !nextScoped.some((c) => c.id === clubId)) {
@@ -333,6 +399,9 @@ export const EventModal: React.FC<EventModalProps> = ({
       : undefined;
 
   const validateMeetingInputs = (): string | null => {
+    if (editingEvent && !canEditMeeting(currentUser, editingEvent)) {
+      return 'You are not authorized to edit this meeting.';
+    }
     if (!title.trim()) return 'Meeting topic is required.';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return 'Select a valid meeting date.';
     if (!startTime || !endTime) return 'Start time and end time are required.';
@@ -342,8 +411,20 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (isRescheduling && !isFutureDateTime(date, startTime)) {
       return 'Meetings can only be scheduled for a future date and time.';
     }
-    if (!authorizedClubIds.includes(clubId)) {
-      return 'You are not authorized to schedule meetings for the selected team.';
+    if (meetingType === 'OB') {
+      if (!isOBOrFaculty) {
+        return 'Only OBs and faculty can schedule OB meetings.';
+      }
+    } else {
+      if (teamsLoading) {
+        return 'Teams are still loading. Please wait.';
+      }
+      if (!selectedTeamId) {
+        return `Please select a ${meetingType === 'Sub-Club' ? 'Sub Club' : 'Core Team'}.`;
+      }
+      if (!scopedBackendTeams.some((t) => t.id === selectedTeamId)) {
+        return 'Selected team is unavailable or deleted. Please select a valid team.';
+      }
     }
     if (meetingLink.trim()) {
       try {
@@ -401,7 +482,8 @@ export const EventModal: React.FC<EventModalProps> = ({
       const payload: CreateMeetingPayload = {
         title: title.trim(),
         meetingType,
-        clubId,
+        teamId: meetingType === 'OB' ? null : selectedTeamId,
+        clubId: meetingType === 'OB' ? 'core-team' : clubId,
         date,
         startTime,
         endTime,
@@ -887,7 +969,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className={meetingType === 'OB' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
               <div>
                 <label
                   className="block text-[11.5px] font-semibold mb-1"
@@ -896,6 +978,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   Meeting Type
                 </label>
                 <select
+                  aria-label="Meeting Type"
                   value={meetingType}
                   onChange={(e) =>
                     handleMeetingTypeChange(e.target.value as MeetingType)
@@ -903,39 +986,82 @@ export const EventModal: React.FC<EventModalProps> = ({
                   className="w-full px-3 py-2 rounded-[10px] border text-[13px] focus:outline-none"
                   style={inputStyle}
                 >
-                  {!isTeamLead(currentUser) && authorizedCoreClubs.length > 0 && (
-                    <>
-                      <option value="OB">OB</option>
-                      <option value="Core Team">Core Team</option>
-                    </>
+                  {!isTeamLead(currentUser) && (
+                    <option value="OB">OB Meet</option>
                   )}
-                  {authorizedSubClubs.length > 0 && (
-                    <option value="Sub-Club">Sub-Club</option>
+                  {(isOBOrFaculty || eligibleCoreTeams.length > 0) && (
+                    <option value="Core Team">Core Team</option>
+                  )}
+                  {(isOBOrFaculty || eligibleSubClubs.length > 0) && (
+                    <option value="Sub-Club">Sub Club</option>
                   )}
                 </select>
               </div>
 
-              <div>
-                <label
-                  className="block text-[11.5px] font-semibold mb-1"
-                  style={{ color: palette.textSecondary }}
-                >
-                  {meetingType === 'Sub-Club' ? 'Sub-Club' : 'Core Club'}
-                </label>
-                <select
-                  value={clubId}
-                  onChange={(e) => handleClubChange(e.target.value as ClubId)}
-                  disabled={scopedMeetingClubs.length <= 1}
-                  className="w-full px-3 py-2 rounded-[10px] border text-[13px] focus:outline-none disabled:opacity-80"
-                  style={inputStyle}
-                >
-                  {scopedMeetingClubs.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {meetingType !== 'OB' && (
+                <div>
+                  <label
+                    className="block text-[11.5px] font-semibold mb-1"
+                    style={{ color: palette.textSecondary }}
+                  >
+                    {meetingType === 'Sub-Club' ? 'Sub Club' : 'Core Team'}
+                  </label>
+                  <select
+                    aria-label={meetingType === 'Sub-Club' ? 'Sub Club' : 'Core Team'}
+                    value={
+                      scopedBackendTeams.some((t) => t.id === selectedTeamId)
+                        ? selectedTeamId
+                        : ''
+                    }
+                    onChange={(e) => {
+                      setSelectedTeamId(e.target.value);
+                      setFormError(null);
+                    }}
+                    disabled={teamsLoading || scopedBackendTeams.length === 0}
+                    className="w-full px-3 py-2 rounded-[10px] border text-[13px] focus:outline-none disabled:opacity-80"
+                    style={inputStyle}
+                  >
+                    {teamsLoading ? (
+                      <option value="">Loading teams...</option>
+                    ) : scopedBackendTeams.length === 0 ? (
+                      <option value="">
+                        {meetingType === 'Sub-Club'
+                          ? 'No Sub Clubs available'
+                          : 'No Core Teams available'}
+                      </option>
+                    ) : (
+                      <>
+                        {!scopedBackendTeams.some((t) => t.id === selectedTeamId) && (
+                          <option value="">
+                            {meetingType === 'Sub-Club'
+                              ? 'Select a Sub Club'
+                              : 'Select a Core Team'}
+                          </option>
+                        )}
+                        {scopedBackendTeams.map((team) => (
+                          <option key={team.id} value={team.id}>
+                            {team.name}
+                          </option>
+                        ))}
+                      </>
+                    )}
+                  </select>
+                  {teamsError && (
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[11px]" style={{ color: palette.mandatoryBadgeText }}>
+                      <span>{teamsError}</span>
+                      {onRetryTeams && (
+                        <button
+                          type="button"
+                          onClick={onRetryTeams}
+                          className="underline font-semibold cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">

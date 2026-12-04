@@ -18,12 +18,17 @@ import {
 } from 'lucide-react';
 import {
   CalendarEvent,
-  ClubId,
   ClubInfo,
   CurrentUser,
+  MeetingFilterCategory,
   ThemeMode,
   TimeSubfilter,
 } from '../types/calendar';
+import {
+  getEventTeamLabel,
+  matchesMeetingCategoryFilter,
+  REGULAR_MEETING_FILTERS,
+} from '../utils/meetingFilters';
 import { CLUB_THEME_TOKENS, ThemePalette } from '../theme/calendarTheme';
 import {
   addDays,
@@ -100,8 +105,9 @@ export const AllMeetsView: React.FC<AllMeetsViewProps> = ({
   const [activeTab, setActiveTab] = useState<AllMeetsTab>('today');
   // Day / Week / Month subfilter with Week selected by default
   const [timeSubfilter, setTimeSubfilter] = useState<TimeSubfilter>('week');
-  // Multi-club selection (empty array = All Clubs)
-  const [selectedClubIds, setSelectedClubIds] = useState<ClubId[]>([]);
+  // Mutually exclusive category filter (default: All)
+  const [selectedMeetingFilter, setSelectedMeetingFilter] =
+    useState<MeetingFilterCategory>('all');
   // Anchor dates for Past and Upcoming periods
   const [pastAnchorDateKey, setPastAnchorDateKey] = useState<string>(todayDateKey);
   const [upcomingAnchorDateKey, setUpcomingAnchorDateKey] = useState<string>(todayDateKey);
@@ -114,26 +120,15 @@ export const AllMeetsView: React.FC<AllMeetsViewProps> = ({
   const isDark = theme === 'dark';
   const clubMap = useMemo(() => new Map(clubs.map((c) => [c.id, c])), [clubs]);
 
-  const isAllClubs = selectedClubIds.length === 0 || selectedClubIds.length === clubs.length;
-
   const clubFilteredEvents = useMemo(() => {
-    if (isAllClubs) return events;
-    return events.filter((ev) => selectedClubIds.includes(ev.clubId));
-  }, [events, isAllClubs, selectedClubIds]);
+    return events.filter((ev) =>
+      matchesMeetingCategoryFilter(ev, selectedMeetingFilter)
+    );
+  }, [events, selectedMeetingFilter]);
 
-  const handleToggleClub = (clubId: ClubId) => {
+  const handleSelectMeetingFilter = (filter: MeetingFilterCategory) => {
     setSelectedEventId(null);
-    if (isAllClubs) {
-      setSelectedClubIds([clubId]);
-    } else {
-      if (selectedClubIds.includes(clubId)) {
-        const next = selectedClubIds.filter((id) => id !== clubId);
-        setSelectedClubIds(next);
-      } else {
-        const next = [...selectedClubIds, clubId];
-        setSelectedClubIds(next.length === clubs.length ? [] : next);
-      }
-    }
+    setSelectedMeetingFilter(filter);
   };
 
   const effectivePastAnchor = useMemo(() => {
@@ -365,7 +360,7 @@ export const AllMeetsView: React.FC<AllMeetsViewProps> = ({
                 className="text-[11px] font-bold tracking-[0.06em] uppercase"
                 style={{ color: CLUB_THEME_TOKENS[theme][ev.clubId].kickerText }}
               >
-                {clubMap.get(ev.clubId)?.shortLabel}
+                {getEventTeamLabel(ev, clubMap.get(ev.clubId)?.shortLabel)}
               </p>
               <h2
                 className="text-[17px] font-bold leading-snug tracking-tight mt-0.5"
@@ -798,52 +793,28 @@ export const AllMeetsView: React.FC<AllMeetsViewProps> = ({
           </div>
         </div>
 
-        {/* Club Filter Pills Row (Multi-select with checkboxes & All Clubs shortcut) */}
-        <div className="flex flex-wrap items-center gap-1.5 py-3">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedClubIds([]);
-              setSelectedEventId(null);
-            }}
-            className="ts-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-semibold cursor-pointer"
-            style={{
-              background:
-                isAllClubs
-                  ? palette.accentSoftBg
-                  : palette.surfaceElevated,
-              borderColor:
-                isAllClubs ? palette.accentSoftBorder : palette.border,
-              color: palette.textPrimary,
-            }}
-          >
-            <span
-              className="w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors"
-              style={{
-                backgroundColor: isAllClubs ? palette.accentBg : 'transparent',
-                borderColor: isAllClubs ? palette.accentBg : palette.border,
-                color: palette.accentText,
-              }}
-            >
-              {isAllClubs && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
-            </span>
-            <span>All Clubs</span>
-          </button>
-          {clubs.map((club) => {
-            const isSelected = !isAllClubs && selectedClubIds.includes(club.id);
-            const clubTokens = CLUB_THEME_TOKENS[theme][club.id];
+        {/* Regular Meeting Category Filter Pills Row (Exactly 4 mutually exclusive options) */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 py-3"
+          role="radiogroup"
+          aria-label="Meeting category filters"
+        >
+          {REGULAR_MEETING_FILTERS.map((filterOption) => {
+            const isSelected = selectedMeetingFilter === filterOption.id;
             return (
               <button
-                key={club.id}
+                key={filterOption.id}
                 type="button"
-                onClick={() => handleToggleClub(club.id)}
-                className="ts-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-medium cursor-pointer"
+                role="radio"
+                aria-checked={isSelected}
+                onClick={() => handleSelectMeetingFilter(filterOption.id)}
+                className="ts-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-semibold cursor-pointer"
                 style={{
                   background: isSelected
-                    ? clubTokens.filterRowActiveBg
+                    ? palette.accentSoftBg
                     : palette.surfaceElevated,
                   borderColor: isSelected
-                    ? clubTokens.filterRowActiveBorder
+                    ? palette.accentSoftBorder
                     : palette.border,
                   color: isSelected ? palette.textPrimary : palette.textSecondary,
                 }}
@@ -851,18 +822,14 @@ export const AllMeetsView: React.FC<AllMeetsViewProps> = ({
                 <span
                   className="w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors"
                   style={{
-                    backgroundColor: isSelected ? clubTokens.dot : 'transparent',
-                    borderColor: isSelected ? clubTokens.dot : palette.border,
-                    color: '#FFFFFF',
+                    backgroundColor: isSelected ? palette.accentBg : 'transparent',
+                    borderColor: isSelected ? palette.accentBg : palette.border,
+                    color: palette.accentText,
                   }}
                 >
                   {isSelected && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
                 </span>
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: clubTokens.dot }}
-                />
-                <span>{club.name}</span>
+                <span>{filterOption.label}</span>
               </button>
             );
           })}
@@ -931,7 +898,7 @@ export const AllMeetsView: React.FC<AllMeetsViewProps> = ({
                         className="text-[10.5px] font-bold tracking-[0.06em] uppercase"
                         style={{ color: clubTokens.kickerText }}
                       >
-                        {club?.shortLabel}
+                        {getEventTeamLabel(ev, club?.shortLabel)}
                       </span>
                       <span
                         className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold"

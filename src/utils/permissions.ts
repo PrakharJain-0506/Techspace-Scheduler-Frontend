@@ -127,7 +127,23 @@ export function canCreateMeeting(
         clubId !== "announcements" && user.authorizedTeams.includes(clubId)
       );
     }
-    return user.authorizedTeams.some((t) => t !== "announcements");
+    return (
+      Boolean(user.authorizedTeamIds && user.authorizedTeamIds.length > 0) ||
+      user.authorizedTeams.some((t) => t !== "announcements")
+    );
+  }
+  return false;
+}
+
+export function canCreateMeetingForTeamId(
+  user: CurrentUser,
+  teamId?: string | null,
+): boolean {
+  if (user.role === "ob" || user.role === "faculty") {
+    return true;
+  }
+  if (user.role === "team_lead") {
+    return Boolean(teamId && user.authorizedTeamIds?.includes(teamId));
   }
   return false;
 }
@@ -147,10 +163,9 @@ export function canEditMeeting(
     return true;
   }
   if (user.role === "ob" || user.role === "team_lead") {
-    const isCreator =
-      (Boolean(event.createdById) && event.createdById === user.id) ||
-      event.organizer === user.name;
-    return isCreator;
+    return Boolean(
+      user.id && event.createdById && event.createdById === user.id,
+    );
   }
   return false;
 }

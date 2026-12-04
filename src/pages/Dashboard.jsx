@@ -189,6 +189,7 @@ function MeetingPanel({
   onEdit,
   canCreate,
   canEdit,
+  canEditMeeting,
   onUpdateMom,
   onDeleteMeeting,
   canDeleteMeeting,
@@ -217,7 +218,11 @@ function MeetingPanel({
               onDelete={onDeleteMeeting}
               canDelete={canDeleteMeeting?.(meeting)}
               onUpdateMom={onUpdateMom}
-              canEdit={canEdit}
+              canEdit={
+                typeof canEditMeeting === "function"
+                  ? canEditMeeting(meeting)
+                  : Boolean(canEdit)
+              }
             />
           ))
         ) : (
@@ -247,6 +252,7 @@ export default function Dashboard({
   announcements = [],
   onOpenAdminModal,
   onEditMeeting,
+  canEditMeeting,
   onUpdateEventMom,
   onDeleteMeeting,
   canDeleteMeeting,
@@ -533,6 +539,7 @@ export default function Dashboard({
             canDeleteMeeting={canDeleteMeeting}
             canCreate={canCreateMeeting}
             canEdit={canManageMeetings}
+            canEditMeeting={canEditMeeting}
           />
         </section>
 

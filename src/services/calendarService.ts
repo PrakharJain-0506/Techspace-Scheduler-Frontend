@@ -2,6 +2,7 @@ import {
   Announcement,
   AppNotification,
   AttendanceType,
+  BackendMeetingType,
   CalendarEvent,
   ClashCheckResult,
   ClubId,
@@ -16,8 +17,10 @@ import { fetchTeams, getTeamIdForClub, mapTeamIdToClubId } from "./teamService";
 import { addDays, isFutureDateTime } from "../utils/dateUtils";
 import {
   canCancelMeeting,
+  canCreateAnyMeeting,
   canCreateGhostRange,
   canCreateMeetingForTeam,
+  canCreateMeetingForTeamId,
   canDeleteAnnouncement,
   canEditAnnouncement,
   canEditMeeting,
@@ -29,6 +32,7 @@ import {
 export interface CreateMeetingPayload {
   title: string;
   meetingType: MeetingType;
+  teamId?: string | null;
   clubId: ClubId;
   date: string;
   startTime: string;
@@ -155,18 +159,30 @@ function mapBackendMeetingToCalendarEvent(m: BackendMeeting): CalendarEvent {
     clubId = normalizeToValidClubId(resolved || m.team.name);
   }
 
+  let backendType: BackendMeetingType | undefined;
   let meetingType: MeetingType = "Core Team";
   if (m.type === "ob") {
+    backendType = "ob";
     meetingType = "OB";
   } else if (m.type === "subclub") {
+    backendType = "subclub";
     meetingType = "Sub-Club";
+  } else if (m.type === "core") {
+    backendType = "core";
+    meetingType = "Core Team";
   }
+
+  const unresolvedTeam = Boolean(backendType !== "ob" && !m.team?.id);
 
   return {
     id: m.id,
     title: m.topic || "Untitled Meeting",
     shortTitle: (m.topic || "Meeting").slice(0, 14),
     meetingType,
+    backendType,
+    teamId: m.team?.id ?? null,
+    teamName: m.team?.name ?? null,
+    unresolvedTeam,
     clubId,
     date: m.date,
     startTime: m.startTime,
@@ -308,7 +324,23 @@ export async function createMeeting(
     );
   }
 
-  if (!canCreateMeetingForTeam(currentUser, payload.clubId)) {
+  if (payload.meetingType === "OB") {
+    if (!canCreateAnyMeeting(currentUser)) {
+      throw new ApiServiceError(
+        "Only OBs and faculty can create OB meetings.",
+        403,
+        "FORBIDDEN",
+      );
+    }
+  } else if (payload.teamId !== undefined) {
+    if (!canCreateMeetingForTeamId(currentUser, payload.teamId)) {
+      throw new ApiServiceError(
+        "You are not authorized to schedule meetings for this team.",
+        403,
+        "FORBIDDEN",
+      );
+    }
+  } else if (!canCreateMeetingForTeam(currentUser, payload.clubId)) {
     throw new ApiServiceError(
       "You are not authorized to schedule meetings for this team.",
       403,
@@ -322,39 +354,40 @@ export async function createMeeting(
       "INVALID_CLUB",
     );
   }
-  if (payload.meetingType === "Sub-Club" && payload.clubId === "core-team") {
-    throw new ApiServiceError(
-      "Sub-Club meetings must be assigned to a sub-club.",
-      400,
-      "INVALID_CLUB",
-    );
-  }
-  if (
-    (payload.meetingType === "Core Team" || payload.meetingType === "OB") &&
-    payload.clubId !== "core-team"
-  ) {
-    throw new ApiServiceError(
-      "Core Team and OB meetings must be assigned to the Core Team club.",
-      400,
-      "INVALID_CLUB",
-    );
-  }
 
   if (isBackendConfigured) {
-    await fetchTeams().catch(() => {});
+    const teams = await fetchTeams();
     let teamId: string | null = null;
-    if (payload.meetingType !== "OB" && payload.clubId !== "core-team") {
-      try {
-        teamId = await getTeamIdForClub(payload.clubId);
-      } catch {
-        teamId = null;
+    if (payload.meetingType === "OB") {
+      teamId = null;
+    } else if (payload.teamId !== undefined) {
+      const candidateId = payload.teamId?.trim() || "";
+      if (!candidateId) {
+        throw new ApiServiceError(
+          `Please select a ${payload.meetingType === "Sub-Club" ? "Sub Club" : "Core Team"} for this meeting.`,
+          400,
+          "VALIDATION_ERROR",
+        );
       }
-    } else if (payload.clubId === "core-team" && payload.meetingType !== "OB") {
-      try {
-        teamId = await getTeamIdForClub("core-team");
-      } catch {
-        teamId = null;
+      const matchedTeam = teams.find((t) => t.id === candidateId);
+      if (!matchedTeam) {
+        throw new ApiServiceError(
+          "Selected team could not be found. Please refresh and select an active team.",
+          400,
+          "UNRESOLVED_TEAM",
+        );
       }
+      const expectedType = payload.meetingType === "Sub-Club" ? "subclub" : "core";
+      if (matchedTeam.type !== expectedType) {
+        throw new ApiServiceError(
+          `Selected team "${matchedTeam.name}" does not match meeting category "${payload.meetingType}".`,
+          400,
+          "INVALID_TEAM_CATEGORY",
+        );
+      }
+      teamId = matchedTeam.id;
+    } else {
+      teamId = await getTeamIdForClub(payload.clubId);
     }
 
     const backendPayload = {
@@ -451,39 +484,54 @@ export async function updateMeeting(
       "INVALID_CLUB",
     );
   }
-  if (payload.meetingType === "Sub-Club" && payload.clubId === "core-team") {
-    throw new ApiServiceError(
-      "Sub-Club meetings must be assigned to a sub-club.",
-      400,
-      "INVALID_CLUB",
-    );
-  }
-  if (
-    (payload.meetingType === "Core Team" || payload.meetingType === "OB") &&
-    payload.clubId !== "core-team"
-  ) {
-    throw new ApiServiceError(
-      "Core Team and OB meetings must be assigned to the Core Team club.",
-      400,
-      "INVALID_CLUB",
-    );
-  }
 
   if (isBackendConfigured) {
-    await fetchTeams().catch(() => {});
+    const teams = await fetchTeams();
     let teamId: string | null = null;
-    if (payload.meetingType !== "OB" && payload.clubId !== "core-team") {
-      try {
-        teamId = await getTeamIdForClub(payload.clubId);
-      } catch {
-        teamId = null;
+    if (payload.meetingType === "OB") {
+      if (!canCreateAnyMeeting(currentUser)) {
+        throw new ApiServiceError(
+          "Only OBs and faculty can change a meeting to an OB meeting.",
+          403,
+          "FORBIDDEN",
+        );
       }
-    } else if (payload.clubId === "core-team" && payload.meetingType !== "OB") {
-      try {
-        teamId = await getTeamIdForClub("core-team");
-      } catch {
-        teamId = null;
+      teamId = null;
+    } else if (payload.teamId !== undefined) {
+      const candidateId = payload.teamId?.trim() || "";
+      if (!candidateId) {
+        throw new ApiServiceError(
+          `Please select a ${payload.meetingType === "Sub-Club" ? "Sub Club" : "Core Team"} for this meeting.`,
+          400,
+          "VALIDATION_ERROR",
+        );
       }
+      const matchedTeam = teams.find((t) => t.id === candidateId);
+      if (!matchedTeam) {
+        throw new ApiServiceError(
+          "Selected team could not be found. Please refresh and select an active team.",
+          400,
+          "UNRESOLVED_TEAM",
+        );
+      }
+      const expectedType = payload.meetingType === "Sub-Club" ? "subclub" : "core";
+      if (matchedTeam.type !== expectedType) {
+        throw new ApiServiceError(
+          `Selected team "${matchedTeam.name}" does not match meeting category "${payload.meetingType}".`,
+          400,
+          "INVALID_TEAM_CATEGORY",
+        );
+      }
+      if (!canCreateMeetingForTeamId(currentUser, matchedTeam.id)) {
+        throw new ApiServiceError(
+          "You are not authorized to assign meetings to this team.",
+          403,
+          "FORBIDDEN",
+        );
+      }
+      teamId = matchedTeam.id;
+    } else {
+      teamId = await getTeamIdForClub(payload.clubId);
     }
 
     const backendPayload = {

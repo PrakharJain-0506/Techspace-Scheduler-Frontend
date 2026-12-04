@@ -19,6 +19,10 @@ export type AttendanceType = 'Mandatory' | 'Optional';
 
 export type MeetingType = 'OB' | 'Core Team' | 'Sub-Club';
 
+export type BackendMeetingType = 'ob' | 'core' | 'subclub';
+
+export type MeetingFilterCategory = 'all' | 'core' | 'subclub' | 'management';
+
 export type UserRole = 'ob' | 'team_lead' | 'faculty' | 'executive' | 'member';
 
 export interface CurrentUser {
@@ -26,6 +30,7 @@ export interface CurrentUser {
   name: string;
   role: UserRole;
   authorizedTeams: ClubId[];
+  authorizedTeamIds?: string[];
 }
 
 export interface ClubInfo {
@@ -42,6 +47,10 @@ export interface CalendarEvent {
   title: string;
   shortTitle?: string;
   meetingType?: MeetingType;
+  backendType?: BackendMeetingType;
+  teamId?: string | null;
+  teamName?: string | null;
+  unresolvedTeam?: boolean;
   clubId: ClubId;
   date: string; // YYYY-MM-DD local date string
   startTime: string; // HH:mm 24-hour format
